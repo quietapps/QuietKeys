@@ -33,6 +33,12 @@ final class AppState: ObservableObject {
     @Published var mouseClicks: Bool {
         didSet { defaults.set(mouseClicks, forKey: "mouseClicks") }
     }
+    @Published var mouseProfileID: String {
+        didSet { defaults.set(mouseProfileID, forKey: "mouseProfileID"); loadActiveProfile() }
+    }
+    @Published var mouseReleaseSounds: Bool {
+        didSet { defaults.set(mouseReleaseSounds, forKey: "mouseReleaseSounds") }
+    }
     @Published var releaseSounds: Bool {
         didSet { defaults.set(releaseSounds, forKey: "releaseSounds") }
     }
@@ -96,6 +102,8 @@ final class AppState: ObservableObject {
             "tone": 0.0,
             "spatialAudio": true,
             "mouseClicks": true,
+            "mouseProfileID": MouseManifest.defaultID,
+            "mouseReleaseSounds": defaults.object(forKey: "releaseSounds") as? Bool ?? true,
             "releaseSounds": true,
             "repeatSounds": true,
             "visualizerEnabled": false,
@@ -112,6 +120,9 @@ final class AppState: ObservableObject {
         tone = defaults.double(forKey: "tone")
         spatialAudio = defaults.bool(forKey: "spatialAudio")
         mouseClicks = defaults.bool(forKey: "mouseClicks")
+        mouseProfileID = profileManager.resolvedMouseProfileID(
+            defaults.string(forKey: "mouseProfileID") ?? MouseManifest.defaultID)
+        mouseReleaseSounds = defaults.bool(forKey: "mouseReleaseSounds")
         releaseSounds = defaults.bool(forKey: "releaseSounds")
         repeatSounds = defaults.bool(forKey: "repeatSounds")
         visualizerEnabled = defaults.bool(forKey: "visualizerEnabled")
@@ -119,6 +130,8 @@ final class AppState: ObservableObject {
             ?? VisualizerPosition.bottomCenter.rawValue
         visualizerLabels = defaults.bool(forKey: "visualizerLabels")
         onboarded = defaults.bool(forKey: "onboarded")
+        defaults.set(mouseProfileID, forKey: "mouseProfileID")
+        defaults.set(mouseReleaseSounds, forKey: "mouseReleaseSounds")
 
         engine.volume = Float(volume)
         engine.configureTone(Float(tone))
@@ -166,6 +179,10 @@ final class AppState: ObservableObject {
         profileManager.profile(id: profileID)
     }
 
+    var activeMouseProfile: MouseManifest? {
+        profileManager.mouseProfile(id: mouseProfileID)
+    }
+
     // MARK: - Enable / permission
 
     private func applyEnabled() {
@@ -207,7 +224,7 @@ final class AppState: ObservableObject {
     private func loadActiveProfile() {
         guard let profile = activeProfile ?? profileManager.profiles.first else { return }
         let bank = SampleBank(profile: profile,
-                              mouseManifest: profileManager.mouseManifest,
+                              mouseManifest: activeMouseProfile,
                               sampleRate: AudioEngine.sampleRate)
         engine.retain(bank: bank)
         bankBox.set(bank)
@@ -237,6 +254,26 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Event handling (tap thread)
+
+    /// Audition a full click on each button without changing either selection.
+    func previewMouse(_ mouse: MouseManifest) {
+        guard let profile = activeProfile ?? profileManager.profiles.first else { return }
+        engine.start()
+        let bank = SampleBank(profile: profile, mouseManifest: mouse,
+                              sampleRate: AudioEngine.sampleRate)
+        engine.retain(bank: bank)
+        for (index, button) in [MouseButton.mouse_left, .mouse_right, .mouse_middle].enumerated() {
+            for isDown in [true, false] {
+                let delay = Double(index) * 0.45 + (isDown ? 0 : 0.16)
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self,
+                          let buffer = bank.nextMouseBuffer(for: button, isDown: isDown)
+                    else { return }
+                    self.engine.trigger(buffer: buffer, gain: bank.mouseGain, pan: 0)
+                }
+            }
+        }
+    }
 
     nonisolated private func handleKey(_ event: InputMonitor.KeyEvent) {
         // Settings are read straight from UserDefaults — plain value loads,
@@ -275,9 +312,9 @@ final class AppState: ObservableObject {
         case .right(let down): (button, isDown) = (.mouse_right, down)
         case .middle(let down): (button, isDown) = (.mouse_middle, down)
         }
-        if !isDown && !defaults.bool(forKey: "releaseSounds") { return }
+        if !isDown && !defaults.bool(forKey: "mouseReleaseSounds") { return }
         guard let buffer = bank.nextMouseBuffer(for: button, isDown: isDown) else { return }
-        engine.trigger(buffer: buffer, gain: 0.9, pan: 0)
+        engine.trigger(buffer: buffer, gain: bank.mouseGain, pan: 0)
     }
 }
 

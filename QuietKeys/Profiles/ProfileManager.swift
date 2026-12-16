@@ -40,12 +40,21 @@ struct Profile: Identifiable, Hashable {
     }
 }
 
-/// The shared mouse-click sample set (profile-independent).
-struct MouseManifest {
+/// A selectable mouse pack. Legacy `_mouse` manifests need no new fields.
+struct MouseManifest: Identifiable {
+    static let defaultID = "_mouse"
+    let id: String
+    let name: String
+    let brand: String
+    let gain: Float
     let buttons: [MouseButton: Profile.KeyEntry]
     let directory: URL
 
     private struct Manifest: Codable {
+        let id: String?
+        let name: String?
+        let brand: String?
+        let gain: Float?
         let buttons: [String: Profile.KeyEntry]
     }
 
@@ -58,6 +67,12 @@ struct MouseManifest {
         for (key, entry) in m.buttons {
             if let button = MouseButton(rawValue: key) { mapped[button] = entry }
         }
+        guard mapped.values.contains(where: { !$0.down.isEmpty || !$0.up.isEmpty })
+        else { return nil }
+        id = m.id ?? directory.lastPathComponent
+        name = m.name ?? (id == Self.defaultID ? "Default mouse clicks" : directory.lastPathComponent)
+        brand = m.brand ?? "Quiet Keys"
+        gain = m.gain ?? 0.9
         buttons = mapped
         self.directory = directory
     }
@@ -68,7 +83,27 @@ struct MouseManifest {
 /// can add their own sample sets without rebuilding the app.
 final class ProfileManager {
     private(set) var profiles: [Profile] = []
-    private(set) var mouseManifest: MouseManifest?
+    private(set) var mouseProfiles: [MouseManifest] = []
+    private let profileRoots: [URL]
+    private let mouseProfileRoots: [URL]
+
+    var mouseBrands: [String] {
+        Array(Set(mouseProfiles.map(\.brand))).sorted()
+    }
+
+    func mouseProfiles(for brand: String) -> [MouseManifest] {
+        mouseProfiles.filter { $0.brand == brand }
+    }
+
+    func mouseProfile(id: String) -> MouseManifest? {
+        mouseProfiles.first { $0.id == id }
+    }
+
+    func resolvedMouseProfileID(_ requested: String) -> String {
+        if mouseProfile(id: requested) != nil { return requested }
+        return mouseProfile(id: MouseManifest.defaultID)?.id
+            ?? mouseProfiles.first?.id ?? MouseManifest.defaultID
+    }
 
     var brands: [String] {
         var seen = Set<String>()
@@ -83,21 +118,25 @@ final class ProfileManager {
         profiles.first { $0.id == id }
     }
 
-    init() {
+    init(profileRoots: [URL]? = nil, mouseProfileRoots: [URL]? = nil) {
+        self.profileRoots = profileRoots ?? Self.searchRoots(folder: "Profiles")
+        self.mouseProfileRoots = mouseProfileRoots ?? Self.searchRoots(folder: "MouseProfiles")
         reload()
     }
 
     func reload() {
         var found: [Profile] = []
-        for root in searchRoots() {
+        var mice: [MouseManifest] = []
+        for root in profileRoots {
             guard let entries = try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: [.isDirectoryKey],
                 options: .skipsHiddenFiles)
             else { continue }
-            for dir in entries {
+            for dir in entries.sorted(by: { $0.path < $1.path }) {
                 if dir.lastPathComponent == "_mouse" {
-                    if mouseManifest == nil {
-                        mouseManifest = MouseManifest(directory: dir)
+                    if let mouse = MouseManifest(directory: dir),
+                       !mice.contains(where: { $0.id == mouse.id }) {
+                        mice.append(mouse)
                     }
                     continue
                 }
@@ -107,17 +146,29 @@ final class ProfileManager {
                 }
             }
         }
+        for root in mouseProfileRoots {
+            guard let entries = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                options: .skipsHiddenFiles) else { continue }
+            for dir in entries.sorted(by: { $0.path < $1.path }) {
+                if let mouse = MouseManifest(directory: dir),
+                   !mice.contains(where: { $0.id == mouse.id }) {
+                    mice.append(mouse)
+                }
+            }
+        }
         profiles = found.sorted { ($0.brand, $0.name) < ($1.brand, $1.name) }
+        mouseProfiles = mice.sorted { ($0.brand, $0.name) < ($1.brand, $1.name) }
     }
 
-    private func searchRoots() -> [URL] {
+    private static func searchRoots(folder: String) -> [URL] {
         var roots: [URL] = []
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("Profiles") {
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent(folder) {
             roots.append(bundled)
         }
         if let support = FileManager.default.urls(for: .applicationSupportDirectory,
                                                   in: .userDomainMask).first {
-            roots.append(support.appendingPathComponent("Quiet Keys/Profiles"))
+            roots.append(support.appendingPathComponent("Quiet Keys/\(folder)"))
         }
         return roots
     }

@@ -168,6 +168,7 @@ rm -rf ~/Library/Preferences/app.quiet.QuietKeys.plist \
 | Enable / disable sounds | Click the keyboard icon → **Enable / Disable Quiet Keys** |
 | Grant Accessibility access | Menu bar → **Grant Accessibility access…** (shows ✓ when granted) |
 | Switch profile | Menu bar → **Switches** → pick a brand and switch |
+| Mouse sound pack | Menu bar → **Mouse sounds**, or Settings → **Mouse** |
 | Adjust volume / tone / mouse clicks | Menu bar → **Sound**, or **Settings…** |
 | Toggle the visualizer | Menu bar → **Enable / Disable Visualizer** |
 | Move the visualizer | Menu bar → **Position** → follow cursor or a fixed corner |
@@ -223,6 +224,37 @@ MyProfile/
 ```
 
 Drop the folder into `~/Library/Application Support/Quiet Keys/Profiles/` and relaunch — it appears in the switches picker grouped under its brand. Key classes fall back to `default` when omitted. Samples can be any sample rate/bit depth AVFoundation reads; they're converted to 48 kHz float internally.
+
+### Mouse sound packs
+
+Select a mouse pack independently of the keyboard from **Mouse sounds** in the
+menu bar or **Settings → Mouse**. The choice is remembered across launches.
+Mouse release sounds have their own toggle; the keyboard's release setting does
+not affect them. Preview auditions the pack's press and release samples.
+
+Put each custom pack in its own folder under
+`~/Library/Application Support/Quiet Keys/MouseProfiles/` and relaunch:
+
+```json
+{
+  "id": "my-mouse",
+  "name": "My mouse",
+  "brand": "Custom",
+  "gain": 0.9,
+  "buttons": {
+    "mouse_left": {"down": ["left_down.wav"], "up": ["left_up.wav"]},
+    "mouse_right": {"down": ["right_down.wav"], "up": ["right_up.wav"]}
+  }
+}
+```
+
+Save this as `manifest.json` alongside the audio files. `mouse_middle` is also
+supported. An empty `up` array is valid for packs with no release recording;
+missing buttons stay silent. Existing bundled `_mouse` samples remain available
+as **Default mouse clicks**. If a selected pack is removed, the app falls back
+to the default pack on its next launch.
+
+Run mouse-pack regression checks with `python3 Tools/test_mouse_profiles.py`.
 
 To contribute a profile to the app itself, add the folder under `QuietKeys/Resources/Profiles/` (or add a parametric definition to `Tools/generate_samples.py`) and open a PR.
 

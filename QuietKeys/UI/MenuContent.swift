@@ -57,6 +57,27 @@ struct MenuContent: View {
                 Label("Switches", systemImage: "keyboard")
             }
 
+            Menu {
+                Toggle("Mouse click sounds", isOn: $state.mouseClicks)
+                Picker("Mouse sounds", selection: $state.mouseProfileID) {
+                    ForEach(state.profileManager.mouseBrands, id: \.self) { brand in
+                        Section(brand) {
+                            ForEach(state.profileManager.mouseProfiles(for: brand)) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
+                        }
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                Toggle("Mouse release sounds", isOn: $state.mouseReleaseSounds)
+                if let mouse = state.activeMouseProfile {
+                    Button("Preview mouse sounds") { state.previewMouse(mouse) }
+                }
+            } label: {
+                Label("Mouse sounds", systemImage: "computermouse")
+            }
+
             Button {
                 state.visualizerEnabled.toggle()
             } label: {
