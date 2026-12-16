@@ -48,6 +48,16 @@ final class AudioEngine {
 
     /// Banks kept alive while any voice might still reference their buffers.
     private var retainedBanks: [SampleBank] = []
+    private var configurationObserver: NSObjectProtocol?
+    private var outputDeviceListener: AudioObjectPropertyListenerBlock?
+    private var recoveryWorkItem: DispatchWorkItem?
+    private var isRestarting = false
+
+    private static var defaultOutputAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                   mScope: kAudioObjectPropertyScopeGlobal,
+                                   mElement: kAudioObjectPropertyElementMain)
+    }
 
     init() {
         ring.initialize(repeating: Trigger(), count: Self.ringSize)
@@ -130,15 +140,39 @@ final class AudioEngine {
 
         // CoreAudio tears the engine down on sleep or output-device changes;
         // isRunning can stay stale afterwards, so rebuild explicitly.
-        NotificationCenter.default.addObserver(
+        configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange,
             object: engine,
             queue: .main) { [weak self] _ in
+            guard let self, !self.isRestarting else { return }
+            self.restartAfterInterruption()
+        }
+
+        // A device switch can keep exactly the same sample rate and channel
+        // count, so AVAudioEngineConfigurationChange alone is insufficient.
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             self?.restartAfterInterruption()
+        }
+        var address = Self.defaultOutputAddress
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        if status == noErr {
+            outputDeviceListener = listener
+        } else {
+            NSLog("Quiet Keys: could not observe output changes (%d)", status)
         }
     }
 
     deinit {
+        recoveryWorkItem?.cancel()
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
+        if let outputDeviceListener {
+            var address = Self.defaultOutputAddress
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject), &address, .main, outputDeviceListener)
+        }
         engine.stop()
         ring.deallocate()
         head.deallocate()
@@ -155,13 +189,13 @@ final class AudioEngine {
     func start() {
         shouldBeRunning = true
         guard !engine.isRunning else { return }
-        requestSmallIOBuffer()
-        engine.prepare()
-        try? engine.start()
+        if !startOnDefaultOutput() { scheduleRecovery(attempt: 0) }
     }
 
     func stop() {
         shouldBeRunning = false
+        recoveryWorkItem?.cancel()
+        recoveryWorkItem = nil
         engine.stop()
     }
 
@@ -170,10 +204,58 @@ final class AudioEngine {
     /// true while the engine is actually dead.
     func restartAfterInterruption() {
         guard shouldBeRunning else { return }
-        engine.stop()
+        scheduleRecovery(attempt: 0)
+    }
+
+    private func scheduleRecovery(attempt: Int) {
+        recoveryWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.shouldBeRunning else { return }
+            self.engine.stop()
+            if !self.startOnDefaultOutput(), attempt < 4 {
+                self.scheduleRecovery(attempt: attempt + 1)
+            }
+        }
+        recoveryWorkItem = work
+        // Bluetooth routes often disappear briefly before the speakers become
+        // available. Coalesce route/config notifications and retry startup.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25 * Double(attempt + 1),
+                                      execute: work)
+    }
+
+    private func startOnDefaultOutput() -> Bool {
+        isRestarting = true
+        // Ignore configuration notifications queued by our own rebind/start.
+        defer { DispatchQueue.main.async { [weak self] in self?.isRestarting = false } }
+        guard let unit = engine.outputNode.audioUnit else { return false }
+        var address = Self.defaultOutputAddress
+        var device = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),
+                                         &address, 0, nil, &size, &device) == noErr,
+              device != kAudioObjectUnknown else { return false }
+
+        var current = AudioDeviceID(kAudioObjectUnknown)
+        var currentSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let readStatus = AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                              kAudioUnitScope_Global, 0, &current, &currentSize)
+        if readStatus != noErr || current != device {
+            let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                              kAudioUnitScope_Global, 0, &device, size)
+            guard status == noErr else {
+                NSLog("Quiet Keys: could not bind output device (%d)", status)
+                return false
+            }
+        }
         requestSmallIOBuffer()
         engine.prepare()
-        try? engine.start()
+        do {
+            try engine.start()
+            return true
+        } catch {
+            NSLog("Quiet Keys: audio startup failed: %@", error.localizedDescription)
+            return false
+        }
     }
 
     /// Ask CoreAudio for a 128-frame device buffer (~2.7 ms at 48 kHz).
