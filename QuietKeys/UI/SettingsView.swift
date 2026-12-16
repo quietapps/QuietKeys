@@ -10,6 +10,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             SoundSettings(state: state)
                 .tabItem { Label("Sound", systemImage: "speaker.wave.2") }
+            MouseSettings(state: state)
+                .tabItem { Label("Mouse", systemImage: "computermouse") }
             VisualizerSettings(state: state)
                 .tabItem { Label("Visualizer", systemImage: "rectangle.grid.3x2") }
             AboutSettings()
@@ -264,6 +266,53 @@ private struct SwitchRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
+    }
+}
+
+// MARK: - Mouse
+
+private struct MouseSettings: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        Form {
+            Section("Mouse sounds") {
+                Toggle("Mouse click sounds", isOn: $state.mouseClicks)
+                Picker("Sound pack", selection: $state.mouseProfileID) {
+                    ForEach(state.profileManager.mouseBrands, id: \.self) { brand in
+                        Section(brand) {
+                            ForEach(state.profileManager.mouseProfiles(for: brand)) { profile in
+                                Text(profile.name).tag(profile.id)
+                            }
+                        }
+                    }
+                }
+                Toggle("Mouse button release sounds", isOn: $state.mouseReleaseSounds)
+                Text("Press and release sounds follow your actual button presses. Some packs only include a press sound.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Preview") {
+                if let mouse = state.activeMouseProfile {
+                    LabeledContent(mouse.name) {
+                        Button {
+                            state.previewMouse(mouse)
+                        } label: {
+                            Label("Preview", systemImage: "play.fill")
+                        }
+                    }
+                    Text("Plays press and release samples for the buttons included in this pack.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("No mouse sound packs found.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding(.vertical, 8)
     }
 }
 

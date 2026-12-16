@@ -61,12 +61,14 @@ final class SampleBank {
     private(set) var keys: [KeyClass: SampleSet] = [:]
     private(set) var mouse: [MouseButton: SampleSet] = [:]
     let gain: Float
+    let mouseGain: Float
 
     private var rrDown: [KeyClass: Int] = [:]
     private var rrUp: [KeyClass: Int] = [:]
 
     init(profile: Profile, mouseManifest: MouseManifest?, sampleRate: Double) {
         gain = profile.gain
+        mouseGain = mouseManifest?.gain ?? 0.9
         for (className, entry) in profile.keys {
             guard let keyClass = KeyClass(rawValue: className) else { continue }
             let downs = entry.down.compactMap {
